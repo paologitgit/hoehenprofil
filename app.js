@@ -15,7 +15,7 @@ let stops = [{ label: '' }, { label: '' }];
 let route = null, track = null;          // route: speicherbar, track: berechnet
 let progress = null, offRoute = null, lastFix = null, fixAt = 0;
 let watch = null, lock = null, zoom = 0, scrub = null, editing = false;
-let map, layer, me;
+let map, layer, me, spot, following = true, scrubTimer;
 let variants = [], varRun = 0;           // variants: [{alt, pts, track}], varRun bricht alte Suchen ab
 
 const km = m => m >= 99950 ? Math.round(m / 1000) + '' : (m / 1000).toFixed(1);
@@ -175,8 +175,8 @@ function open(r, keep) {
   route = { ...r, alt: r.alt || 0, len: track.total, pts: r.pts.map(p => [+p[0].toFixed(6), +p[1].toFixed(6), Number.isFinite(p[2]) ? +p[2].toFixed(1) : null, p[3] === undefined || p[3] === null ? undefined : Math.round(p[3])].slice(0, p[3] == null ? 3 : 4)) };
   save(route);
   if (!keep) { varRun++; variants = route.stops ? [{ alt: route.alt, pts: route.pts, track }] : []; $('varNote').textContent = ''; stopGps(); progress = null; offRoute = null; lastFix = null; zoom = 0; }
-  scrub = null;
-  $('plan').hidden = true; $('ride').hidden = false; if (!keep) scrollTo(0, 0);
+  scrub = null; following = true;
+  $('plan').hidden = true; $('ride').hidden = false; $('clear').hidden = true; if (!keep) scrollTo(0, 0);
   document.title = route.name;
   const has = !!route.stops;
   $('gmaps').hidden = $('edit').hidden = $('share').hidden = !has;
@@ -201,13 +201,20 @@ function drawMap(fit) {
     map = L.map('map', { zoomControl: false });
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
     layer = L.layerGroup().addTo(map);
-    map.on('click', e => editing && addVia(e.latlng));
+    map.on('click', e => {
+      if (editing) return addVia(e.latlng);
+      const m = Core.match(track, [e.latlng.lat, e.latlng.lng], scrub ?? progress);
+      if (map.latLngToContainerPoint(Core.posAt(track, m.d)).distanceTo(e.containerPoint) < 45) setScrub(m.d, true);
+      else setScrub(null);
+    });
+    map.on('dragstart', () => { if (watch !== null) { following = false; $('follow').hidden = false; } });
   }
   map.invalidateSize();
-  layer.clearLayers(); me = null;
+  layer.clearLayers(); me = spot = null;
   if (!editing) for (const v of variants) if (v.alt !== route.alt)
-    L.polyline(v.pts.map(p => [p[0], p[1]]), { color: '#5a6b7d', weight: 6, opacity: .65 }).on('click', () => choose(v)).addTo(layer);
-  const line = L.polyline(track.pts.map(p => [p[0], p[1]]), { color: '#a3171b', weight: 5, opacity: .85, interactive: false }).addTo(layer);
+    L.polyline(v.pts.map(p => [p[0], p[1]]), { color: '#5a6b7d', weight: 6, opacity: .65 }).on('click', e => { L.DomEvent.stopPropagation(e); choose(v); }).addTo(layer);
+  const line = L.polyline(track.pts.map(p => [p[0], p[1]]), { color: '#14161a', weight: 9, interactive: false }).addTo(layer);
+  drawGrades();
   const pin = (p, color, size) => L.marker(p, { icon: L.divIcon({ className: '', iconSize: [size, size], html: `<div class="pin" style="width:${size}px;height:${size}px;background:${color}"></div>` }) }).addTo(layer);
   const a = track.pts[0], b = track.pts[track.pts.length - 1];
   pin([a[0], a[1]], '#fff', 18); pin([b[0], b[1]], '#14161a', 18);
@@ -215,6 +222,45 @@ function drawMap(fit) {
     if (editing) reroute(withAnchors().filter(o => o !== s));
   }));
   if (fit) map.fitBounds(line.getBounds(), { padding: [24, 24] });
+}
+// Route auf der Karte in denselben Steigungsfarben wie im Profil
+const gradeColor = s => GRADES.find(k => s >= k[0])[1];
+function drawGrades() {
+  const n = Math.max(2, Math.min(500, Math.round(track.total / 40))), len = track.total / n;
+  const cut = [];
+  for (let i = 0; i < n; i++) {
+    const c = gradeColor(Core.gradeAt(track, (i + .5) * len, Math.max(100, len)));
+    if (cut.length && cut[cut.length - 1].c === c) cut[cut.length - 1].b = (i + 1) * len; else cut.push({ a: i * len, b: (i + 1) * len, c });
+  }
+  for (const s of cut) {
+    const pts = track.pts.filter((_, i) => track.cum[i] > s.a && track.cum[i] < s.b).map(p => [p[0], p[1]]);
+    L.polyline([Core.posAt(track, s.a), ...pts, Core.posAt(track, s.b)], { color: s.c, weight: 5, lineCap: 'butt', interactive: false }).addTo(layer);
+  }
+}
+// Gewählte Stelle: gleichzeitig auf Karte und Profil
+function setScrub(d, fromMap) {
+  scrub = d; clearTimeout(scrubTimer);
+  $('clear').hidden = d === null;
+  if (d !== null && watch !== null) scrubTimer = setTimeout(() => setScrub(null), 15000);
+  if (map) {
+    if (d === null) { spot?.remove(); spot = null; if (watch !== null && following && lastFix) map.panTo([lastFix.coords.latitude, lastFix.coords.longitude]); }
+    else {
+      const p = Core.posAt(track, d);
+      if (!spot) spot = L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#d6006c', fillOpacity: 1, interactive: false }).addTo(layer);
+      spot.setLatLng(p);
+      if (!fromMap && !map.getBounds().pad(-.1).contains(p)) map.panTo(p, { animate: false });
+    }
+  }
+  // Stelle liegt ausserhalb des Profil-Ausschnitts: ganze Route zeigen
+  if (d !== null && fromMap && view && (d < view.from || d > view.to)) { zoom = 0; draw(); } else chart();
+}
+$('clear').onclick = () => setScrub(null);
+$('follow').onclick = () => { following = true; $('follow').hidden = true; setScrub(null); };
+function fitZoom() {
+  if (!map) return;
+  const a = zoom ? progress ?? 0 : 0, b = zoom ? Math.min(track.total, a + zoom) : track.total, pts = [];
+  for (let i = 0; i <= 60; i++) pts.push(Core.posAt(track, a + (b - a) * i / 60));
+  map.fitBounds(pts, { padding: [24, 24] });
 }
 function setEdit(on) {
   editing = !!on; $('edit').setAttribute('aria-pressed', editing); $('edit').textContent = editing ? 'Fertig' : 'Route anpassen';
@@ -295,12 +341,13 @@ document.addEventListener('visibilitychange', wake);
 function stopGps() {
   if (watch !== null) navigator.geolocation.clearWatch(watch);
   watch = null; lock?.release().catch(() => {}); lock = null;
-  $('gps').textContent = 'GPS starten'; $('gps').classList.remove('on'); if (route) $('varBox').hidden = !route.stops; $('gpsNote').textContent = '';
+  $('gps').textContent = 'GPS starten'; $('gps').classList.remove('on'); if (route) $('varBox').hidden = !route.stops;
+  $('ride').classList.remove('on'); $('follow').hidden = true; following = true; clearTimeout(scrubTimer); $('gpsNote').textContent = '';
 }
 $('gps').onclick = () => {
   if (watch !== null) return stopGps();
   if (!navigator.geolocation) { $('gpsNote').textContent = 'Dieses Gerät gibt keinen Standort frei.'; return; }
-  $('gps').textContent = 'GPS stoppen'; $('gps').classList.add('on'); $('varBox').hidden = true; $('gpsNote').textContent = 'Suche GPS-Signal …';
+  $('gps').textContent = 'GPS stoppen'; $('gps').classList.add('on'); $('varBox').hidden = true; $('ride').classList.add('on'); following = true; setScrub(null); scrollTo(0, 0); $('gpsNote').textContent = 'Suche GPS-Signal …';
   watch = navigator.geolocation.watchPosition(onFix, e => {
     if (e.code === 1) stopGps();
     $('gpsNote').textContent = geoError(e);
@@ -317,10 +364,10 @@ function onFix(p) {
   if (map) {
     if (!me) { me = L.circleMarker(c, { radius: 9, color: '#fff', weight: 3, fillColor: '#1769e0', fillOpacity: 1, interactive: false }).addTo(layer); map.setView(c, Math.max(map.getZoom(), 14)); }
     me.setLatLng(c);
-    if (!editing && !map.getBounds().pad(-.2).contains(c)) map.panTo(c);
+    if (!editing && following && scrub === null && !map.getBounds().pad(-.2).contains(c)) map.panTo(c);
   }
   $('gpsNote').textContent = far ? `Du bist ${dist(m.off)} neben der Route.` + (progress !== null ? ' Die Werte gelten ab deiner letzten Position darauf.' : '')
-    : acc > 60 ? `GPS ungenau (±${Math.round(acc)} m).` : 'GPS läuft. Lass diese Seite offen, im Hintergrund pausiert die Messung.';
+    : acc > 60 ? `GPS ungenau (±${Math.round(acc)} m).` : 'GPS läuft. Lass die App offen.';
   draw();
 }
 setInterval(() => { if (watch !== null && lastFix && Date.now() - fixAt > 45000) $('gpsNote').textContent = 'Seit über 45 Sekunden kein neues GPS-Signal.'; }, 10000);
@@ -343,7 +390,7 @@ function draw() {
   for (const b of $('zoom').children) b.setAttribute('aria-pressed', +b.dataset.z === zoom);
   chart();
 }
-$('zoom').onclick = e => { if (e.target.dataset.z) { zoom = +e.target.dataset.z; scrub = null; draw(); } };
+$('zoom').onclick = e => { if (e.target.dataset.z) { zoom = +e.target.dataset.z; setScrub(null); draw(); fitZoom(); } };
 
 let view = null;
 function chart() {
@@ -357,7 +404,7 @@ function chart() {
   const from = zoom ? Math.max(0, Math.min(track.total - span, d - zoom * .08)) : 0, to = from + span;
   const L0 = 46, R0 = W - 12, T = 16, B = H - 26;
   const xs = x => L0 + (x - from) / span * (R0 - L0), dx = x => from + (x - L0) / (R0 - L0) * span;
-  view = { dx, L0, R0 };
+  view = { dx, L0, R0, from, to };
   let lo = Infinity, hi = -Infinity;
   for (let i = Math.floor(from / track.step); i <= Math.min(track.n - 1, Math.ceil(to / track.step)); i++) { lo = Math.min(lo, track.e[i]); hi = Math.max(hi, track.e[i]); }
   const room = Math.max(hi - lo, zoom ? 60 : 80), mid = (lo + hi) / 2;
@@ -369,7 +416,7 @@ function chart() {
   for (let x = L0; x < R0; x++) {
     const m = dx(x + .5), s = Core.gradeAt(track, m, Math.max(100, px * 3));
     g.globalAlpha = progress !== null && m < d ? .28 : 1;
-    g.fillStyle = GRADES.find(k => s >= k[0])[1];
+    g.fillStyle = gradeColor(s);
     const y = ys(Core.eleAt(track, m)); g.fillRect(x, y, 1.05, B - y);
   }
   g.globalAlpha = 1;
@@ -398,21 +445,21 @@ function chart() {
     g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = color; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3; g.stroke();
   };
   if (progress !== null) mark(d, '#1769e0', 9);
-  if (scrub !== null) mark(Math.max(from, Math.min(to, scrub)), '#14161a', 6);
+  if (scrub !== null) mark(Math.max(from, Math.min(to, scrub)), '#d6006c', 7);
   const pctAt = m => { const s = Math.round(Core.gradeAt(track, m) * 100); return s > 0 ? s + ' % bergauf' : s < 0 ? -s + ' % bergab' : 'flach'; };
   if (scrub !== null) {
     const r = scrub - d;
     $('read').textContent = (progress === null ? 'Bei ' + dist(scrub) : r >= 0 ? 'In ' + dist(r) : 'Vor ' + dist(-r)) + `: ${Math.round(Core.eleAt(track, scrub))} m ü. M., ${pctAt(scrub)}`;
-  } else $('read').textContent = progress === null ? 'Fahr mit dem Finger über das Profil' : `Hier: ${Math.round(Core.eleAt(track, d))} m ü. M., ${pctAt(d)}`;
+  } else $('read').textContent = progress === null ? 'Tippe auf Karte oder Profil' : `Hier: ${Math.round(Core.eleAt(track, d))} m ü. M., ${pctAt(d)}`;
 }
 const move = e => {
   if (e.type === 'pointermove' && e.pointerType !== 'mouse' && !e.buttons) return;
   const x = e.clientX - $('chart').getBoundingClientRect().left;
-  scrub = Math.max(0, Math.min(track.total, view.dx(Math.max(view.L0, Math.min(view.R0, x))))); chart();
+  setScrub(Math.max(0, Math.min(track.total, view.dx(Math.max(view.L0, Math.min(view.R0, x))))));
 };
 $('chart').addEventListener('pointerdown', move);
 $('chart').addEventListener('pointermove', move);
-for (const t of ['pointerup', 'pointerleave', 'pointercancel']) $('chart').addEventListener(t, () => { scrub = null; if (track) chart(); });
+$('chart').addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && track) setScrub(null); });
 const ro = new ResizeObserver(() => { if (track && !$('ride').hidden) chart(); });
 ro.observe($('chart'));
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => draw());
