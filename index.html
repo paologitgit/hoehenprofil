@@ -57,6 +57,11 @@ input[type=text]{width:100%;border:1px solid var(--line);background:var(--field)
 #chart{display:block;width:100%;height:clamp(210px,38vh,340px);touch-action:pan-y;cursor:crosshair}
 .key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--soft);margin:4px 0 14px}
 .key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+#varBox{margin-bottom:18px}#varBox h2{margin:18px 0 8px}
+#vars{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+#vars button{display:block;text-align:left;padding:8px 10px;border:2px solid transparent;font-weight:400;font-size:14px;line-height:1.3}
+#vars button[aria-pressed=true]{border-color:var(--ink);background:var(--sign);color:#14161a}
+#vars b{font-size:17px}#vars svg{display:block;width:100%;height:34px;margin-top:4px}#vars path{fill:currentColor;opacity:.55}
 #climb{font-size:17px;margin:16px 0;font-weight:600}
 #map{height:300px;border-radius:12px;background:var(--field);z-index:0;margin-top:14px}
 .pin{border-radius:50%;border:3px solid #fff;box-shadow:0 1px 5px #0007}
@@ -76,7 +81,7 @@ input[type=text]{width:100%;border:1px solid var(--line);background:var(--field)
     <div id="savedBox" hidden><h2>Gespeicherte Routen</h2><div id="saved"></div><p class="note">Gespeicherte Routen funktionieren auch ohne Empfang.</p></div>
     <h2>Aus Google Maps übernehmen</h2>
     <div class="stop" style="margin-top:0"><input type="text" id="link" aria-label="Google-Maps-Link" placeholder="Link der Route einfügen" autocomplete="off"><button id="useLink">Laden</button></div>
-    <p class="note">Am Computer: Route in Google Maps öffnen und die lange Adresse aus der Adresszeile kopieren.</p>
+    <p class="note">Am Computer: Route in Google Maps öffnen und die lange Adresse aus der Adresszeile kopieren. Der Link enthält nur Start, Ziel und Wegpunkte, nicht die gewählte Variante. Die Varianten wählst du danach hier in der App.</p>
     <h2>GPX-Datei öffnen</h2>
     <input type="file" id="gpx" aria-label="GPX-Datei">
     <p class="note" style="margin-top:28px">Die Route berechnet BRouter, die Ortssuche macht Photon (beide mit Daten von OpenStreetMap). Dafür werden Start und Ziel an diese Dienste geschickt. Deine Position während der Fahrt bleibt auf dem Gerät; nur die Kartenausschnitte werden von OpenStreetMap geladen.</p>
@@ -92,6 +97,7 @@ input[type=text]{width:100%;border:1px solid var(--line);background:var(--field)
     <button class="go" id="gps">GPS starten</button>
     <p class="note" id="gpsNote" role="status"></p>
     <p id="climb"></p>
+    <div id="varBox"><h2>Varianten</h2><div id="vars"></div><p class="note" id="varNote" role="status"></p><button id="varLoad">Varianten suchen</button></div>
     <div class="seg" id="zoom" role="group" aria-label="Ausschnitt"><button data-z="0">Ganze Route</button><button data-z="5000">5 km voraus</button><button data-z="2000">2 km voraus</button></div>
     <p id="read" style="margin-top:14px"></p>
     <canvas id="chart" role="img" aria-label="Höhenprofil"></canvas>

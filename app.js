@@ -16,6 +16,7 @@ let route = null, track = null;          // route: speicherbar, track: berechnet
 let progress = null, offRoute = null, lastFix = null, fixAt = 0;
 let watch = null, lock = null, zoom = 0, scrub = null, editing = false;
 let map, layer, me;
+let variants = [], varRun = 0;           // variants: [{alt, pts, track}], varRun bricht alte Suchen ab
 
 const km = m => m >= 99950 ? Math.round(m / 1000) + '' : (m / 1000).toFixed(1);
 const dist = m => m < 1000 ? Math.round(m / 10) * 10 + ' m' : km(m) + ' km';
@@ -83,9 +84,9 @@ $('here').onclick = () => {
   }, e => { $('here').disabled = false; say(geoError(e)); }, { enableHighAccuracy: true, timeout: 15000 });
 };
 
-async function fetchRoute(list, m) {
+async function fetchRoute(list, m, alt = 0) {
   const ll = list.map(s => s.lon.toFixed(6) + ',' + s.lat.toFixed(6)).join('|');
-  const url = `https://brouter.de/brouter?lonlats=${encodeURIComponent(ll)}&profile=${PROFILE[m]}&alternativeidx=0&format=geojson`;
+  const url = `https://brouter.de/brouter?lonlats=${encodeURIComponent(ll)}&profile=${alt === 'r' ? 'fastbike' : PROFILE[m]}&alternativeidx=${alt === 'r' ? 0 : alt}&format=geojson`;
   let text = '';
   for (let i = 0; i < 3; i++) {
     if (i) await new Promise(r => setTimeout(r, 2500));   // der Gratisdienst bricht unter Last manchmal ab
@@ -102,7 +103,7 @@ async function fetchRoute(list, m) {
   if (/watchdog|timeout/i.test(text)) throw new Error('Der Routendienst ist überlastet, oder die Strecke ist zu lang. Versuche es nochmals oder teile die Strecke auf.');
   throw new Error('Für diese Punkte wurde keine Route gefunden.');
 }
-async function calc() {
+async function calc(alt = 0, anchors = []) {
   say(); $('calc').disabled = true; $('calc').textContent = 'Route wird berechnet …';
   try {
     const list = stops.filter((s, i) => i === 0 || i === stops.length - 1 || s.label.trim());
@@ -118,13 +119,14 @@ async function calc() {
       list[i] = hit;
     }
     stops = list; drawStops();
-    const pts = await fetchRoute(stops, mode);
+    const pts = await fetchRoute(stops, mode, alt);
     const ends = stops.filter(s => !s.via);
-    open({ name: ends[0].label.split(',')[0] + ' – ' + ends[ends.length - 1].label.split(',')[0], mode, stops, pts });
+    open({ name: ends[0].label.split(',')[0] + ' – ' + ends[ends.length - 1].label.split(',')[0], mode, stops, alt, anchors, pts });
+    loadVariants();
   } catch (e) { say(e.message); }
   $('calc').disabled = false; $('calc').textContent = 'Höhenprofil anzeigen';
 }
-$('calc').onclick = calc;
+$('calc').onclick = () => calc();
 
 $('useLink').onclick = () => {
   say();
@@ -170,25 +172,25 @@ function save(r) {
 // ---------- Unterwegs ----------
 function open(r, keep) {
   track = Core.build(r.pts);
-  route = { ...r, len: track.total, pts: r.pts.map(p => [+p[0].toFixed(6), +p[1].toFixed(6), Number.isFinite(p[2]) ? +p[2].toFixed(1) : null, p[3] === undefined || p[3] === null ? undefined : Math.round(p[3])].slice(0, p[3] == null ? 3 : 4)) };
+  route = { ...r, alt: r.alt || 0, len: track.total, pts: r.pts.map(p => [+p[0].toFixed(6), +p[1].toFixed(6), Number.isFinite(p[2]) ? +p[2].toFixed(1) : null, p[3] === undefined || p[3] === null ? undefined : Math.round(p[3])].slice(0, p[3] == null ? 3 : 4)) };
   save(route);
-  if (!keep) { stopGps(); progress = null; offRoute = null; lastFix = null; zoom = 0; }
+  if (!keep) { varRun++; variants = route.stops ? [{ alt: route.alt, pts: route.pts, track }] : []; $('varNote').textContent = ''; stopGps(); progress = null; offRoute = null; lastFix = null; zoom = 0; }
   scrub = null;
   $('plan').hidden = true; $('ride').hidden = false; if (!keep) scrollTo(0, 0);
   document.title = route.name;
   const has = !!route.stops;
   $('gmaps').hidden = $('edit').hidden = $('share').hidden = !has;
   if (has) {
-    const c = s => s.lat.toFixed(6) + ',' + s.lon.toFixed(6), a = route.stops;
+    const c = s => s.lat.toFixed(6) + ',' + s.lon.toFixed(6), a = withAnchors();
     const q = new URLSearchParams({ api: 1, origin: c(a[0]), destination: c(a[a.length - 1]), travelmode: TRAVEL[route.mode] });
     if (a.length > 2) q.set('waypoints', a.slice(1, -1).map(c).join('|'));
     $('gmaps').href = 'https://www.google.com/maps/dir/?' + q;
   }
-  drawMap(!keep); setEdit(keep && editing);
+  drawVariants(); drawMap(!keep); setEdit(keep && editing);
   if (lastFix) onFix(lastFix); else draw();
 }
 $('back').onclick = () => {
-  stopGps(); setEdit(false);
+  varRun++; stopGps(); setEdit(false);
   if (route.stops) { stops = route.stops.map(s => ({ ...s })); mode = route.mode; drawStops(); drawMode(); }
   $('ride').hidden = true; $('plan').hidden = false; document.title = 'Höhenprofil unterwegs'; drawSaved(); scrollTo(0, 0);
 };
@@ -203,12 +205,14 @@ function drawMap(fit) {
   }
   map.invalidateSize();
   layer.clearLayers(); me = null;
+  if (!editing) for (const v of variants) if (v.alt !== route.alt)
+    L.polyline(v.pts.map(p => [p[0], p[1]]), { color: '#5a6b7d', weight: 6, opacity: .65 }).on('click', () => choose(v)).addTo(layer);
   const line = L.polyline(track.pts.map(p => [p[0], p[1]]), { color: '#a3171b', weight: 5, opacity: .85, interactive: false }).addTo(layer);
   const pin = (p, color, size) => L.marker(p, { icon: L.divIcon({ className: '', iconSize: [size, size], html: `<div class="pin" style="width:${size}px;height:${size}px;background:${color}"></div>` }) }).addTo(layer);
   const a = track.pts[0], b = track.pts[track.pts.length - 1];
   pin([a[0], a[1]], '#fff', 18); pin([b[0], b[1]], '#14161a', 18);
   route.stops?.slice(1, -1).forEach(s => pin([s.lat, s.lon], '#ffd400', 22).on('click', () => {
-    if (editing) reroute(route.stops.filter(o => o !== s));
+    if (editing) reroute(withAnchors().filter(o => o !== s));
   }));
   if (fit) map.fitBounds(line.getBounds(), { padding: [24, 24] });
 }
@@ -217,16 +221,57 @@ function setEdit(on) {
   $('mapNote').textContent = editing ? 'Tippe auf die Karte, damit die Route dort durchführt. Tippe auf einen gelben Punkt, um ihn zu entfernen.'
     : route?.stops ? 'Diese Route kann von der in Google Maps abweichen. Mit «Route anpassen» bringst du sie zur Deckung.' : '';
 }
-$('edit').onclick = () => setEdit(!editing);
+$('edit').onclick = () => { setEdit(!editing); drawMap(false); if (lastFix) onFix(lastFix); };
 function addVia(p) {
-  const d = Core.match(track, [p.lat, p.lng]).d;
-  let last = 0, at = route.stops.length - 1;
-  for (let i = 1; i < route.stops.length - 1; i++) {
-    last = Core.match(track, [route.stops[i].lat, route.stops[i].lon], last).d;
-    if (last > d) { at = i; break; }
+  reroute(Core.insertVia(track, withAnchors(), [p.lat, p.lng]));
+}
+// Stützpunkte halten eine gewählte Variante fest, auch in Google Maps und beim Anpassen
+const withAnchors = () => (route.anchors || []).reduce((s, p) => Core.insertVia(track, s, p), route.stops);
+
+// ---------- Varianten ----------
+async function loadVariants() {
+  const run = ++varRun, base = route;
+  $('varLoad').hidden = true; $('varNote').textContent = 'Suche weitere Varianten …';
+  let failed = 0;
+  for (const alt of [0, 1, 2, 3, ...(base.mode === 'bike' ? ['r'] : [])]) {
+    if (variants.some(v => v.alt === alt)) continue;
+    try {
+      const pts = await fetchRoute(base.stops, base.mode, alt);
+      if (run !== varRun) return;
+      const t = Core.build(pts);
+      if (variants.some(v => Core.isSame(t, v.track))) continue;
+      variants.push({ alt, pts, track: t });
+      drawVariants(); drawMap(false); if (lastFix) onFix(lastFix);
+    } catch { if (run !== varRun) return; failed++; }
   }
-  const s = [...route.stops]; s.splice(at, 0, { label: 'Wegpunkt', lat: p.lat, lon: p.lng, via: true });
-  reroute(s);
+  $('varNote').textContent = failed ? 'Nicht alle Varianten konnten geladen werden.' : variants.length < 2 ? 'Keine deutlich andere Variante gefunden.' : '';
+  $('varLoad').hidden = !failed;
+}
+$('varLoad').onclick = loadVariants;
+function choose(v) {
+  if (v.alt === route.alt) return;
+  const main = variants.find(o => o.alt === 0);
+  progress = null; offRoute = null;
+  open({ ...route, alt: v.alt, pts: v.pts, anchors: v.alt === 0 || !main ? [] : Core.anchors(v.track, main.track) }, true);
+  if (watch === null) map?.fitBounds(track.pts.map(p => [p[0], p[1]]), { padding: [24, 24] });
+}
+function drawVariants() {
+  $('varBox').hidden = !route.stops || watch !== null;
+  $('varLoad').hidden = variants.length > 1;
+  const all = variants.flatMap(v => v.track.e), lo = all.reduce((a, b) => Math.min(a, b), Infinity), hi = Math.max(lo + 60, all.reduce((a, b) => Math.max(a, b), -Infinity));
+  const far = Math.max(...variants.map(v => v.track.total));
+  $('vars').replaceChildren(...(variants.length < 2 ? [] : variants).map((v, i) => {
+    const t = v.track, l = Core.left(t, 0), w = 100 * t.total / far;
+    let d = 'M0 34';
+    for (let k = 0; k <= 50; k++) d += `L${(w * k / 50).toFixed(1)} ${(32 - 30 * (Core.eleAt(t, t.total * k / 50) - lo) / (hi - lo)).toFixed(1)}`;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    svg.setAttribute('viewBox', '0 0 100 34'); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('aria-hidden', 'true');
+    path.setAttribute('d', d + `L${w} 34Z`); svg.append(path);
+    const b = el('button', { type: 'button', onclick: () => choose(v) }, el('b', { textContent: dist(t.total) }), el('br'),
+      `${Math.round(l.up)} m Aufstieg`, el('br'), (l.time === null ? '' : dur(l.time)) + (v.alt === 'r' ? ', Rennvelo' : ''), svg);
+    b.setAttribute('aria-pressed', v.alt === route.alt); b.setAttribute('aria-label', `Variante ${i + 1}: ${dist(t.total)}, ${Math.round(l.up)} m Aufstieg`);
+    return b;
+  }));
 }
 let busy = false;
 async function reroute(s) {
@@ -234,12 +279,12 @@ async function reroute(s) {
   busy = true; const was = route; $('mapNote').textContent = 'Route wird neu berechnet …';
   try {
     const pts = await fetchRoute(s, was.mode);
-    if (route === was && !$('ride').hidden) open({ ...was, stops: s, pts }, true);
+    if (route === was && !$('ride').hidden) { varRun++; variants = [{ alt: 0, pts, track: Core.build(pts) }]; $('varNote').textContent = ''; open({ ...was, stops: s, alt: 0, anchors: [], pts }, true); }
   } catch (e) { if (route === was) $('mapNote').textContent = e.message; }
   busy = false;
 }
 $('share').onclick = async () => {
-  const u = location.href.split('#')[0] + '#r=' + encodeURIComponent(JSON.stringify([route.mode, route.stops.map(s => [s.label, +s.lat.toFixed(6), +s.lon.toFixed(6), s.via ? 1 : 0])]));
+  const u = location.href.split('#')[0] + '#r=' + encodeURIComponent(JSON.stringify([route.mode, route.stops.map(s => [s.label, +s.lat.toFixed(6), +s.lon.toFixed(6), s.via ? 1 : 0]), route.alt || 0, (route.anchors || []).map(p => p.map(x => +x.toFixed(6)))]));
   try { await navigator.clipboard.writeText(u); $('mapNote').textContent = 'Link kopiert. Schick ihn dir aufs Handy und öffne ihn dort.'; }
   catch { $('mapNote').textContent = u; }
 };
@@ -250,12 +295,12 @@ document.addEventListener('visibilitychange', wake);
 function stopGps() {
   if (watch !== null) navigator.geolocation.clearWatch(watch);
   watch = null; lock?.release().catch(() => {}); lock = null;
-  $('gps').textContent = 'GPS starten'; $('gps').classList.remove('on'); $('gpsNote').textContent = '';
+  $('gps').textContent = 'GPS starten'; $('gps').classList.remove('on'); if (route) $('varBox').hidden = !route.stops; $('gpsNote').textContent = '';
 }
 $('gps').onclick = () => {
   if (watch !== null) return stopGps();
   if (!navigator.geolocation) { $('gpsNote').textContent = 'Dieses Gerät gibt keinen Standort frei.'; return; }
-  $('gps').textContent = 'GPS stoppen'; $('gps').classList.add('on'); $('gpsNote').textContent = 'Suche GPS-Signal …';
+  $('gps').textContent = 'GPS stoppen'; $('gps').classList.add('on'); $('varBox').hidden = true; $('gpsNote').textContent = 'Suche GPS-Signal …';
   watch = navigator.geolocation.watchPosition(onFix, e => {
     if (e.code === 1) stopGps();
     $('gpsNote').textContent = geoError(e);
@@ -344,7 +389,7 @@ function chart() {
   for (let m = org + Math.ceil((from - org) / sx) * sx; m <= to + 1; m += sx) {
     const k = +((m - org) / 1000).toFixed(2), x = xs(m);
     if (zoom && k < 0) continue;
-    if (x < R0 - 10) g.fillText(k === 0 && zoom ? 'hier' : (zoom ? '+' : '') + k, x, B + 7);
+    if (x < R0 - 26) g.fillText(k === 0 && zoom ? 'hier' : (zoom ? '+' : '') + k, x, B + 7);
   }
   g.textAlign = 'right'; g.fillText('km', R0 + 8, B + 7);
   const mark = (m, color, r) => {
@@ -377,11 +422,11 @@ drawMode(); drawStops(); drawSaved();
 function fromHash() {
   if (!location.hash.startsWith('#r=')) return;
   try {
-    const [m, s] = JSON.parse(decodeURIComponent(location.hash.slice(3)));
-    if (!PROFILE[m] || s.length < 2 || !s.every(x => Number.isFinite(x[1]) && Number.isFinite(x[2]))) throw 0;
+    const [m, s, alt = 0, anch = []] = JSON.parse(decodeURIComponent(location.hash.slice(3)));
+    if (!PROFILE[m] || s.length < 2 || !s.every(x => Number.isFinite(x[1]) && Number.isFinite(x[2])) || ![0, 1, 2, 3, 'r'].includes(alt)) throw 0;
     if (!$('ride').hidden) $('back').onclick();
     mode = m; stops = s.map(x => ({ label: String(x[0]), lat: x[1], lon: x[2], via: !!x[3] }));
-    history.replaceState(null, '', location.pathname); drawMode(); drawStops(); calc();
+    history.replaceState(null, '', location.pathname); drawMode(); drawStops(); calc(alt, anch.filter(p => p.length === 2 && p.every(Number.isFinite)));
   } catch { say('Der Routen-Link ist unvollständig.'); }
 }
 fromHash(); addEventListener('hashchange', fromHash);

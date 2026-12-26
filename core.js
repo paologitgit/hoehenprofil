@@ -132,6 +132,33 @@ const Core = (() => {
     return best;
   }
 
+  // Stücke von t, die mehr als 40 m neben o liegen: [von, bis] in Metern
+  function differs(t, o) {
+    const n = Math.max(60, Math.min(400, Math.round(t.total / 50))), out = [];
+    let a = null;
+    for (let i = 0; i <= n; i++) {
+      const d = t.total * i / n, off = match(o, posAt(t, d)).off > 40;
+      if (off && a === null) a = d;
+      if (!off && a !== null) { out.push([a, d]); a = null; }
+    }
+    if (a !== null) out.push([a, t.total]);
+    return out;
+  }
+  const isSame = (t, o) => [[t, o], [o, t]].every(([x, y]) => differs(x, y).reduce((s, [a, b]) => s + b - a, 0) < .05 * x.total);
+  // Bis zu drei Punkte, die t von o unterscheiden, in Fahrtrichtung
+  const anchors = (t, o) => differs(t, o).sort((x, y) => y[1] - y[0] - x[1] + x[0]).slice(0, 3)
+    .map(([a, b]) => (a + b) / 2).sort((x, y) => x - y).map(d => posAt(t, d));
+  function insertVia(t, stops, p) {
+    const d = match(t, p).d;
+    let last = 0, at = stops.length - 1;
+    for (let i = 1; i < stops.length - 1; i++) {
+      last = match(t, [stops[i].lat, stops[i].lon], last).d;
+      if (last > d) { at = i; break; }
+    }
+    const s = [...stops]; s.splice(at, 0, { label: 'Wegpunkt', lat: p[0], lon: p[1], via: true });
+    return s;
+  }
+
   const coord = s => {
     const m = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(s || '');
     return m && Math.abs(m[1]) <= 90 && Math.abs(m[2]) <= 180 ? [+m[1], +m[2]] : null;
@@ -201,6 +228,6 @@ const Core = (() => {
     if (out.length < 2) throw new Error('Der Link enthält kein Ziel.');
     return { mode, stops: out };
   }
-  return { hav, legs, build, eleAt, gradeAt, posAt, left, match, parseGoogle, coord };
+  return { hav, legs, build, eleAt, gradeAt, posAt, left, match, isSame, anchors, insertVia, parseGoogle, coord };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
