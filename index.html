@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Höhenprofil unterwegs</title>
+<meta name="theme-color" content="#ffd400">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Höhenprofil">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#15171a);--ink:light-dark(#14161a,#f3f3ef);--soft:light-dark(#5a5f66,#a9afb6);--line:light-dark(#d9dbde,#363b41);--field:light-dark(#f2f3f4,#23272c);--sign:#ffd400;--bad:light-dark(#b3261e,#ff8a80)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:720px;margin:0 auto;padding:16px 16px calc(28px + env(safe-area-inset-bottom))}
+.sign{background:var(--sign);color:#14161a;padding:calc(14px + env(safe-area-inset-top)) 16px 14px}
+.sign>div{max-width:688px;margin:0 auto}
+h1{font-size:30px;line-height:1.08;margin:0;letter-spacing:-.02em}
+.sign p{margin:6px 0 0}
+h2{font-size:18px;margin:28px 0 8px}
+button,input,.btn{font:inherit;color:inherit;border-radius:10px;min-height:46px}
+button,.btn{border:0;background:var(--field);padding:0 16px;cursor:pointer;font-weight:600;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+button.go{background:#14161a;color:#fff;width:100%;min-height:54px;font-size:18px}
+@media(prefers-color-scheme:dark){button.go{background:var(--sign);color:#14161a}}
+#zoom button{font-size:14px;white-space:nowrap}
+button.go.on{background:var(--field);color:var(--ink);min-height:44px;font-size:16px}
+button:disabled{opacity:.55}
+:focus-visible{outline:3px solid #2b7de9;outline-offset:2px}
+input[type=text]{width:100%;border:1px solid var(--line);background:var(--field);padding:0 12px}
+.seg{display:flex;gap:4px;background:var(--field);border-radius:12px;padding:4px}
+.seg button{flex:1;background:none;min-height:42px;padding:0 6px}
+.seg button[aria-pressed=true]{background:var(--sign);color:#14161a}
+.stop{display:flex;gap:8px;margin-top:10px;position:relative}
+.stop input{flex:1}
+.stop button{flex:none;padding:0 12px}
+.sug{position:absolute;z-index:1200;top:50px;left:0;right:0;background:var(--bg);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 8px 24px #0003}
+.sug button{display:block;width:100%;text-align:left;background:none;border-radius:0;font-weight:400;padding:10px 12px;line-height:1.3}
+.sug button+button{border-top:1px solid var(--line)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.note{color:var(--soft);font-size:14px;margin:6px 0}
+.msg{color:var(--bad);font-weight:600;margin:12px 0}
+.saved{display:flex;gap:8px;margin-top:8px}
+.saved button:first-child{flex:1;justify-content:space-between;gap:12px;text-align:left;padding-block:10px;line-height:1.3}
+.saved small{font-weight:400;flex:none}
+#rideTop{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+#rideTop button{background:#14161a14;min-height:44px}
+#big{font-size:clamp(52px,17vw,84px);line-height:.95;font-weight:750;letter-spacing:-.04em;font-variant-numeric:tabular-nums;white-space:nowrap}
+#big small{font-size:.42em;letter-spacing:0;margin-left:.15em}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.facts b{display:block;font-size:22px;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap}
+.facts span{font-size:14px}
+#read{min-height:26px;font-weight:600;margin:0 0 4px;font-variant-numeric:tabular-nums}
+#chart{display:block;width:100%;height:clamp(210px,38vh,340px);touch-action:pan-y;cursor:crosshair}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--soft);margin:4px 0 14px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+#climb{font-size:17px;margin:16px 0;font-weight:600}
+#map{height:300px;border-radius:12px;background:var(--field);z-index:0;margin-top:14px}
+.pin{border-radius:50%;border:3px solid #fff;box-shadow:0 1px 5px #0007}
+</style>
+</head>
+<body>
+<section id="plan">
+  <header class="sign"><div><h1>Höhenprofil unterwegs</h1><p>Wie weit noch, und wie steil wird es?</p></div></header>
+  <main>
+    <div class="seg" id="mode" role="group" aria-label="Unterwegs mit">
+      <button data-m="foot">Zu Fuss</button><button data-m="bike">Velo</button><button data-m="car">Auto</button>
+    </div>
+    <div id="stops"></div>
+    <div class="row"><button id="here">Start: mein Standort</button><button id="addStop">Zwischenziel</button></div>
+    <p class="msg" id="msg" role="alert" hidden></p>
+    <button class="go" id="calc">Höhenprofil anzeigen</button>
+    <div id="savedBox" hidden><h2>Gespeicherte Routen</h2><div id="saved"></div><p class="note">Gespeicherte Routen funktionieren auch ohne Empfang.</p></div>
+    <h2>Aus Google Maps übernehmen</h2>
+    <div class="stop" style="margin-top:0"><input type="text" id="link" aria-label="Google-Maps-Link" placeholder="Link der Route einfügen" autocomplete="off"><button id="useLink">Laden</button></div>
+    <p class="note">Am Computer: Route in Google Maps öffnen und die lange Adresse aus der Adresszeile kopieren.</p>
+    <h2>GPX-Datei öffnen</h2>
+    <input type="file" id="gpx" aria-label="GPX-Datei">
+    <p class="note" style="margin-top:28px">Die Route berechnet BRouter, die Ortssuche macht Photon (beide mit Daten von OpenStreetMap). Dafür werden Start und Ziel an diese Dienste geschickt. Deine Position während der Fahrt bleibt auf dem Gerät; nur die Kartenausschnitte werden von OpenStreetMap geladen.</p>
+  </main>
+</section>
+
+<section id="ride" hidden>
+  <header class="sign"><div>
+    <div id="rideTop"><div><span id="bigLabel">Ganze Strecke</span><div id="big"></div></div><button id="back">Andere Route</button></div>
+    <div class="facts"><div><b id="fUp"></b><span>Aufstieg</span></div><div><b id="fDown"></b><span>Abstieg</span></div><div><b id="fTime"></b><span id="fTimeL">Dauer</span></div></div>
+  </div></header>
+  <main>
+    <button class="go" id="gps">GPS starten</button>
+    <p class="note" id="gpsNote" role="status"></p>
+    <p id="climb"></p>
+    <div class="seg" id="zoom" role="group" aria-label="Ausschnitt"><button data-z="0">Ganze Route</button><button data-z="5000">5 km voraus</button><button data-z="2000">2 km voraus</button></div>
+    <p id="read" style="margin-top:14px"></p>
+    <canvas id="chart" role="img" aria-label="Höhenprofil"></canvas>
+    <div class="key" id="key"></div>
+    <div id="map"></div>
+    <div class="row"><a class="btn" id="gmaps" target="_blank" rel="noopener">In Google Maps öffnen</a><button id="edit" aria-pressed="false">Route anpassen</button><button id="share">Link fürs Handy</button></div>
+    <p class="note" id="mapNote"></p>
+  </main>
+</section>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
